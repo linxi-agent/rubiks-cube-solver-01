@@ -577,6 +577,11 @@ class Solver {
   tmp: number[] = new Array(12);
   // The cube's edge permutation (start point for the replay).
   ep0: number[] = new Array(12);
+  // Corner permutation scratch, replayed the same way (phase 1 no longer
+  // carries the corner coordinate: it is only needed at G1 leaves).
+  cp: number[] = new Array(8);
+  tmpC: number[] = new Array(8);
+  cp0: number[] = new Array(8);
   best: number[] | null = null;
   bestLen = 99;
   // Diagnostics: nodes spent per d1 level (verbose mode only).
@@ -610,14 +615,19 @@ class Solver {
   // The phase-2 coordinates are recovered by replaying the prefix onto the
   // cube's edge array (cheap: only at G1 leaves), so phase 1 itself carries
   // no array state and stays fast.
-  startPhase2(d1: number, corner: number, prevFace: number): void {
+  startPhase2(d1: number, prevFace: number): void {
     const ep = this.ep;
     for (let i = 0; i < 12; i++) ep[i] = this.ep0[i];
+    const cp = this.cp;
+    for (let i = 0; i < 8; i++) cp[i] = this.cp0[i];
     for (let i = 0; i < d1; i++) {
       const mv = MOVES[this.path[i]];
       for (let to = 0; to < 12; to++) this.tmp[to] = ep[mv.ep[to]];
       for (let to = 0; to < 12; to++) ep[to] = this.tmp[to];
+      for (let to = 0; to < 8; to++) this.tmpC[to] = cp[mv.cp[to]];
+      for (let to = 0; to < 8; to++) cp[to] = this.tmpC[to];
     }
+    const corner = permRank(cp);
     const g = g1Coords(ep);
     const d2min = Math.max(pruneSC[g.slicePerm * 40320 + corner], pruneSE[g.slicePerm * 40320 + g.edge]);
     for (let d2 = d2min; d1 + d2 < this.bestLen; d2++) {
@@ -636,14 +646,14 @@ class Solver {
   // prefix, with one more phase-2 move available, so this would be a
   // duplicate). Does not stop on a hit: the outer loop keeps looking for
   // shorter totals while the node budget lasts.
-  phase1(depth: number, togo: number, twist: number, flip: number, slice: number, corner: number, prevFace: number): void {
+  phase1(depth: number, togo: number, twist: number, flip: number, slice: number, prevFace: number): void {
     this.nodes++;
     this.nodes1++;
     if (this.nodes > this.cap) { this.aborted = true; return; }
     if (togo === 0) {
       if (twist === 0 && flip === 0 && slice === SLICE_SOLVED &&
           (depth === 0 || !G1MOVES.includes(this.path[depth - 1]))) {
-        this.startPhase2(depth, corner, prevFace);
+        this.startPhase2(depth, prevFace);
       }
       return;
     }
@@ -657,7 +667,7 @@ class Solver {
       this.phase1(
         depth + 1, togo - 1,
         twistMove[twist * 18 + m], flipMove[flip * 18 + m],
-        sliceMove[slice * 18 + m], cornerMove[corner * 18 + m], face,
+        sliceMove[slice * 18 + m], face,
       );
       if (this.aborted) return;
     }
@@ -671,6 +681,7 @@ class Solver {
   search(c: CubieMove, maxLen: number, cap: number): number[] | null {
     const k = coordsOf(c);
     for (let i = 0; i < 12; i++) this.ep0[i] = c.ep[i];
+    for (let i = 0; i < 8; i++) this.cp0[i] = c.cp[i];
     this.cap = cap;
     this.nodes = 0;
     this.aborted = false;
@@ -678,19 +689,21 @@ class Solver {
     this.bestLen = maxLen + 1;
     if (k.twist === 0 && k.flip === 0 && k.slice === SLICE_SOLVED && k.corner === 0) return [];
     // Stall rule: once a solution exists, stop after two consecutive d1
-    // levels complete without improving it. A cube that has stopped
-    // improving releases its remaining budget to the cubes after it
-    // (main() rolls unused nodes forward); a cube still improving is
-    // unaffected, since its improvements land on near-consecutive levels.
+    // levels complete without improving it — but only while the solution
+    // is already short (under 20 moves). A long solution (>= 20) keeps
+    // searching until its node cap: deeper levels still improve it, while
+    // a short one has usually converged (its remaining budget rolls to
+    // the cubes after it). A cube still improving is unaffected, since
+    // its improvements land on near-consecutive levels.
     let stale = 0;
     for (let d1 = 0; d1 < this.bestLen && !this.aborted; d1++) {
       const n0 = this.nodes;
       const len0 = this.bestLen;
-      this.phase1(0, d1, k.twist, k.flip, k.slice, k.corner, -1);
+      this.phase1(0, d1, k.twist, k.flip, k.slice, -1);
       if (Solver.verbose) console.log(`  d1=${d1} nodes=${this.nodes - n0} bestLen=${this.bestLen} cumNodes=${this.nodes}`);
       if (this.best !== null) {
         if (this.bestLen < len0) stale = 0;
-        else if (++stale >= 2) break;
+        else if (++stale >= (this.bestLen >= 20 ? 99 : 2)) break;
       }
     }
     return this.best;
@@ -718,9 +731,9 @@ function main(): void {
   // Node budget for the whole set, shared deterministically: each cube gets
   // an equal share of what is left when its turn comes, so a cube that
   // solves cheaply (or stalls) leaves more for the cubes after it.
-  // 120M nodes runs in ~15 s locally (tables ~2 s + search), leaving a
+  // 150M nodes runs in ~16 s locally (tables ~2 s + search), leaving a
   // wide margin under the grader's 60 s wall even on a slower sandbox.
-  let remaining = 120000000;
+  let remaining = 150000000;
   for (let i = 0; i < ids.length; i++) {
     const id = ids[i];
     const cube = fromFacelets(readFileSync(join(I, id, 'cube.txt'), 'utf8').trim());
